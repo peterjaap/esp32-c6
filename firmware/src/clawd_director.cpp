@@ -293,8 +293,12 @@ void director_set_liveliness(int level) {
     mascot_autonomy(beat == B_HOME && !minimal && t.idle_acts);
 }
 
+static lv_obj_t* home_screen = NULL;
+
 static void indev_cb(lv_event_t* e) {
     (void)e;
+    // A press on another screen (a page beside the meters) isn't for him.
+    if (lv_screen_active() != home_screen) return;
     lv_point_t p = { 0, 0 };
     if (touch_indev) lv_indev_get_point(touch_indev, &p);
     director_tap(p.x);
@@ -377,6 +381,7 @@ void director_init(void) {
     go(B_HOME);
     // Every press on the panel, wherever it lands, is a tap for the
     // director. PRESSED (not CLICKED) so the reaction starts on the next frame.
+    home_screen = lv_screen_active();
     touch_indev = lv_indev_get_next(NULL);
     if (touch_indev) lv_indev_add_event_cb(touch_indev, indev_cb, LV_EVENT_PRESSED, NULL);
 }

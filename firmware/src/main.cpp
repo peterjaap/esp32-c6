@@ -22,6 +22,7 @@
 #include "clawd_prefs.h"
 #include "perf.h"
 #include "pair_hold.h"
+#include "spotify/pages.h"
 
 #include "hal/board_caps.h"
 #include "hal/display_hal.h"
@@ -43,7 +44,9 @@ static UsageData usage = {};
 #define BUF_LINES 40
 #define LV_BUF_CAPS (MALLOC_CAP_SPIRAM)
 #else
+#ifndef BUF_LINES
 #define BUF_LINES 20
+#endif
 #define LV_BUF_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #endif
 static uint16_t* buf1 = nullptr;
@@ -103,6 +106,11 @@ static void my_touch_cb(lv_indev_t* indev, lv_indev_data_t* data) {
     } else if (idle_is_asleep()) {
         pressed = false;
     }
+
+    // A horizontal swipe switches pages (Spotify build only). pages_touch
+    // holds a new touch back from LVGL until it knows it isn't a swipe, so
+    // neither Clawd nor a button reacts to the start of a swipe.
+    if (pages_touch(&pressed, &x, &y)) lv_indev_reset(indev, nullptr);
 
     touch_down = pressed;
     if (pressed) {
@@ -205,6 +213,7 @@ static void check_serial_cmd() {
             }
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
+            else if (strcmp(cmd_buf, "page") == 0)  pages_toggle();
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
             else if (strcmp(cmd_buf, "disconnect") == 0) ble_disconnect_all();
             else if (strcmp(cmd_buf, "unpair") == 0) {
@@ -313,6 +322,7 @@ void setup() {
     ui_update_ble_status(ble_get_state(), ble_get_device_name(), ble_get_mac_address());
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
     director_init();    // rooms + beats; boots on the meters (home)
+    pages_init(W, H);    // Spotify page beside the meters (CLAWD_SPOTIFY only)
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
 
     Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data on BLE...\n",
@@ -462,21 +472,24 @@ static void button_run_release(ButtonSlot slot, ButtonRun* r) {
 }
 
 void loop() {
-    idle_tick();
-    lv_timer_handler();
-    ui_tick_anim();
-    ble_tick();
-    power_hal_tick();
-    imu_hal_tick();
-    sound_hal_tick();
-    performer_tick();
-    mascot_tick();
-    director_tick();
+    LOOP_STAGE("idle_tick"); idle_tick();
+    LOOP_STAGE("lv_timer_handler"); lv_timer_handler();
+    LOOP_STAGE("ui_tick_anim"); ui_tick_anim();
+    LOOP_STAGE("ble_tick"); ble_tick();
+    LOOP_STAGE("power_hal_tick"); power_hal_tick();
+    LOOP_STAGE("imu_hal_tick"); imu_hal_tick();
+    LOOP_STAGE("sound_hal_tick"); sound_hal_tick();
+    LOOP_STAGE("performer_tick"); performer_tick();
+    LOOP_STAGE("mascot_tick"); mascot_tick();
+    LOOP_STAGE("director_tick"); director_tick();
     if (director_take_dismissed()) ble_send_dismiss();
+    LOOP_STAGE("pages_tick"); pages_tick();
     // Rotation transition (blank + ramp) would fight the idle fade — skip
     // ticks while the panel is dark. A rotation that happens during sleep
     // is detected by the next tick after wake and ramped in then.
+    LOOP_STAGE("display_hal_tick");
     if (!idle_is_asleep()) display_hal_tick();
+    LOOP_STAGE("buttons+serial+ble data");
 
     // ---- Physical buttons ----
     //   PRIMARY   → its configured action (`k1`; default HID Space held,
@@ -620,6 +633,7 @@ void loop() {
             if (usage.alert_msg[0]) {
                 Serial.println("attention — mascot");
                 idle_note_activity();
+                pages_show_meters();  // an alert needs the meters on screen
                 director_alert(usage.alert_msg);
             }
             if (usage.alert_clear) director_alert_clear();
@@ -648,5 +662,6 @@ void loop() {
         }
     }
 
+    LOOP_STAGE("delay");
     delay(5);
 }

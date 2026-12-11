@@ -4,6 +4,11 @@
 //   CLAWD_ENV      PlatformIO env name; set per env in platformio.ini.
 //   CLAWD_VERSION  release tag; CI sets it through PLATFORMIO_BUILD_FLAGS,
 //                  e.g. PLATFORMIO_BUILD_FLAGS='-DCLAWD_VERSION=\"v1.9.0\"'.
+// A variant env (e.g. the Spotify build) can report its base board's name.
+#ifdef CLAWD_ENV_OVERRIDE
+#undef CLAWD_ENV
+#define CLAWD_ENV CLAWD_ENV_OVERRIDE
+#endif
 #ifndef CLAWD_ENV
 #define CLAWD_ENV "unknown"
 #endif

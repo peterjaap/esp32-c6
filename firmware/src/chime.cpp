@@ -38,7 +38,9 @@
 #define CHIME_TASK_PRIORITY 10
 #define CHIME_TASK_CORE (portNUM_PROCESSORS > 1 ? 1 : 0)
 // Internal RAM left free when the buffer can't go to PSRAM.
+#ifndef CHIME_RAM_RESERVE
 #define CHIME_RAM_RESERVE (48 * 1024)
+#endif
 // A buffer shorter than this isn't worth it.
 #define CHIME_MIN_S 0.5f
 // Fade over the end of a ding cut short.

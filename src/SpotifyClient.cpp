@@ -67,9 +67,13 @@ void SpotifyClient::forgetAuthorization() {
 }
 
 String SpotifyClient::createAuthorizationUrl() {
-  code_verifier_ = randomUrlSafeString(80);
-  oauth_state_ = randomUrlSafeString(32);
-  oauth_request_ready_ = !code_verifier_.isEmpty() && !oauth_state_.isEmpty();
+  // Keep one pending request until it is used. A reload of the setup page,
+  // or a second tab, must not invalidate a login that is already in progress.
+  if (!oauth_request_ready_) {
+    code_verifier_ = randomUrlSafeString(80);
+    oauth_state_ = randomUrlSafeString(32);
+    oauth_request_ready_ = !code_verifier_.isEmpty() && !oauth_state_.isEmpty();
+  }
   if (!oauth_request_ready_) {
     return String();
   }
@@ -253,6 +257,7 @@ bool SpotifyClient::downloadArtwork(const String& original_url, fs::FS& fs,
     http.collectHeaders(header_keys, 3);
     http.setConnectTimeout(15000);
     http.setTimeout(30000);
+    http.setReuse(false);
     if (!http.begin(client, url)) {
       error = "Could not start the artwork HTTPS request.";
       return false;
@@ -302,6 +307,7 @@ bool SpotifyClient::downloadArtwork(const String& original_url, fs::FS& fs,
       return false;
     }
 
+    Serial.printf("Artwork: downloaded %d bytes\n", written);
     fs.remove(final_path);
     if (!fs.rename(temporary_path, final_path)) {
       fs.remove(temporary_path);
@@ -419,9 +425,14 @@ SpotifyClient::ApiResponse SpotifyClient::requestOnce(
   http.collectHeaders(header_keys, 1);
   http.setConnectTimeout(15000);
   http.setTimeout(30000);
+  // Ask the server to close the connection after the response. With a
+  // keep-alive connection, reading a body without Content-Length waits until
+  // the server or TCP gives up, which froze the loop for about 10 minutes.
+  http.setReuse(false);
   if (!http.begin(client, url)) {
     return response;
   }
+  const uint32_t started_ms = millis();
 
   http.addHeader("Accept", "application/json");
   if (!content_type.isEmpty()) {
@@ -448,6 +459,14 @@ SpotifyClient::ApiResponse SpotifyClient::requestOnce(
     response.body = http.getString();
   }
   http.end();
+  // Log the path only: the query and headers can hold codes or tokens.
+  const int path_start = url.indexOf('/', 8);
+  const int query_start = url.indexOf('?');
+  Serial.printf("HTTP %s %s -> %d in %lu ms\n", method,
+                url.substring(path_start < 0 ? 0 : path_start,
+                              query_start < 0 ? url.length() : query_start)
+                    .c_str(),
+                response.status, static_cast<unsigned long>(millis() - started_ms));
   return response;
 }
 

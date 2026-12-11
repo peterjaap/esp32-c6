@@ -3,16 +3,17 @@
 #include <Wire.h>
 #include <math.h>
 
+#include "BoardPins.h"
 #include "Config.h"
 
 namespace {
-constexpr uint8_t kQmi8658Address = 0x6B;
+constexpr uint8_t kQmi8658Address = BoardPins::kImuAddress;
 constexpr float kMinimumGravityG = 0.62f;
 constexpr float kDominanceMarginG = 0.12f;
 }  // namespace
 
 bool OrientationSensor::begin() {
-  // Touch has already initialized the shared GPIO14/GPIO15 I2C bus.
+  // PowerManager has already started the shared GPIO8/GPIO7 I2C bus.
   if (!sensor_.begin(Wire, kQmi8658Address)) {
     return false;
   }
@@ -69,6 +70,13 @@ bool OrientationSensor::poll(uint8_t& rotation) {
   return true;
 }
 
+bool OrientationSensor::readAcceleration(float& x, float& y, float& z) {
+  if (!ready_ || !sensor_.getDataReady()) {
+    return false;
+  }
+  return sensor_.getAccelerometer(x, y, z);
+}
+
 bool OrientationSensor::classify(float x, float y, uint8_t& rotation) const {
   const float abs_x = fabsf(x);
   const float abs_y = fabsf(y);
@@ -79,14 +87,14 @@ bool OrientationSensor::classify(float x, float y, uint8_t& rotation) const {
     return false;
   }
 
-  // Physical-device calibration for the 2.06-inch board. The native portrait
-  // bottom is +X; the USB/buttons long edge is -Y. A static accelerometer
-  // reports support force opposite gravity, so map the dominant axis directly
-  // to the display edge that is physically down.
+  // Calibration for the 2.16-inch board. A static accelerometer reports
+  // +1 g on the axis that points up. Standing with USB down reads y = +1 g,
+  // which needs rotation 3 (measured). Upside down is rotation 1. The X
+  // axis points to the panel's native bottom edge, so +X up needs rotation 2.
   if (abs_x > abs_y) {
-    rotation = x > 0.0f ? 0 : 2;
+    rotation = x > 0.0f ? 2 : 0;
   } else {
-    rotation = y > 0.0f ? 1 : 3;
+    rotation = y > 0.0f ? 3 : 1;
   }
   return true;
 }

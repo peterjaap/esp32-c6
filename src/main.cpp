@@ -2,6 +2,7 @@
 #include <ESPmDNS.h>
 #include <LittleFS.h>
 #include <WiFi.h>
+#include <esp_task_wdt.h>
 #include <time.h>
 
 #include "AppUi.h"
@@ -10,10 +11,12 @@
 #include "OAuthPortal.h"
 #include "OrientationSensor.h"
 #include "PhysicalButtons.h"
+#include "PowerManager.h"
 #include "SpotifyClient.h"
 #include "TouchController.h"
 
 namespace {
+PowerManager power;
 BoardDisplay display;
 TouchController touch;
 OrientationSensor orientation_sensor;
@@ -52,6 +55,28 @@ String deviceUrl() {
   return String("http://") + Config::kHostname + ".local";
 }
 
+// Lists the access points that broadcast the configured SSID, so a failed
+// connection can be told apart from a missing 2.4 GHz network.
+void logNetworkScan() {
+  WiFi.disconnect();
+  const int16_t count = WiFi.scanNetworks();
+  int matches = 0;
+  for (int16_t i = 0; i < count; ++i) {
+    if (WiFi.SSID(i) != WIFI_SSID) {
+      continue;
+    }
+    ++matches;
+    Serial.printf("Wi-Fi scan: configured SSID on channel %ld, RSSI %ld dBm, "
+                  "auth mode %d\n",
+                  static_cast<long>(WiFi.channel(i)),
+                  static_cast<long>(WiFi.RSSI(i)),
+                  static_cast<int>(WiFi.encryptionType(i)));
+  }
+  Serial.printf("Wi-Fi scan: %d networks, %d with the configured SSID\n",
+                static_cast<int>(count), matches);
+  WiFi.scanDelete();
+}
+
 bool connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     return true;
@@ -67,9 +92,14 @@ bool connectWiFi() {
     delay(100);
   }
   if (WiFi.status() != WL_CONNECTED) {
+    Serial.printf("Wi-Fi: connection failed, status %d\n",
+                  static_cast<int>(WiFi.status()));
+    logNetworkScan();
     ui.showError("Wi-Fi connection failed");
     return false;
   }
+  Serial.printf("Wi-Fi: connected, channel %d, RSSI %d dBm\n",
+                static_cast<int>(WiFi.channel()), static_cast<int>(WiFi.RSSI()));
   return true;
 }
 
@@ -184,11 +214,19 @@ void handlePhysicalButtons() {
     return;
   }
 
-  // On this board the upper key is BOOT (GPIO0) and the lower key is PWR
-  // (AXP2101 PWRON). Give them the same semantics as the on-screen controls.
-  const PlaybackCommand command =
-      button == PhysicalButton::kUpper ? PlaybackCommand::kNext
-                                       : PlaybackCommand::kPrevious;
+  // Give the three keys the same semantics as the on-screen controls.
+  PlaybackCommand command = PlaybackCommand::kTogglePlayPause;
+  switch (button) {
+    case PhysicalButton::kBoot:
+      command = PlaybackCommand::kPrevious;
+      break;
+    case PhysicalButton::kUser:
+      command = PlaybackCommand::kNext;
+      break;
+    default:
+      command = PlaybackCommand::kTogglePlayPause;
+      break;
+  }
   executePlaybackCommand(command);
 }
 
@@ -210,7 +248,11 @@ void setup() {
   Serial.begin(115200);
   delay(300);
 
-  if (!display.begin()) {
+  // The AXP2101 powers the display, touch and sensors, so it comes first.
+  const bool power_ok = power.begin();
+  Serial.printf("Power: AXP2101 %s\n", power_ok ? "ready" : "not found");
+
+  if (!display.begin(power)) {
     Serial.println("Fatal: CO5300 display initialization failed.");
     while (true) {
       delay(1000);
@@ -221,13 +263,12 @@ void setup() {
   ui.showStatus("Starting hardware");
 
   const bool touch_ok = touch.begin();
-  Serial.printf("Touch: %s, device id 0x%02X\n", touch_ok ? "ready" : "not found",
-                touch.deviceId());
+  Serial.printf("Touch: CST9220 %s\n", touch_ok ? "ready" : "not found");
   const bool orientation_ok = orientation_sensor.begin();
   Serial.printf("Orientation: QMI8658 %s\n",
                 orientation_ok ? "ready" : "not found; portrait fallback");
   physical_buttons.begin();
-  Serial.printf("Buttons: BOOT ready, PWR via AXP2101 %s\n",
+  Serial.printf("Buttons: BOOT and KEY ready, PWR via AXP2101 %s\n",
                 physical_buttons.pmuAvailable() ? "ready" : "not found");
 
   // The partition table uses the explicit LittleFS label/subtype.  Passing
@@ -246,6 +287,11 @@ void setup() {
     }
   }
 
+  const esp_task_wdt_config_t watchdog_config = {
+      .timeout_ms = 120000, .idle_core_mask = 0, .trigger_panic = true};
+  esp_task_wdt_reconfigure(&watchdog_config);
+  esp_task_wdt_add(nullptr);
+
   if (connectWiFi() && synchronizeClock()) {
     startNetworkServices();
     showReadyState();
@@ -255,6 +301,9 @@ void setup() {
 }
 
 void loop() {
+  // A blocked network call must not freeze the remote for good: the task
+  // watchdog restarts the board if the loop stalls for 120 seconds.
+  esp_task_wdt_reset();
   handleOrientation();
 
   if (WiFi.status() != WL_CONNECTED) {

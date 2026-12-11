@@ -1,38 +1,71 @@
 #include "AppUi.h"
 
 #include <LittleFS.h>
-#include <TJpg_Decoder.h>
+#include <JPEGDEC.h>
 #include <canvas/Arduino_Canvas.h>
-#include <esp_heap_caps.h>
 #include <new>
 #include <string.h>
 
 #include "Config.h"
 
 namespace {
-uint16_t* jpeg_buffer = nullptr;
-int16_t jpeg_buffer_width = 0;
-int16_t jpeg_buffer_height = 0;
+// The ESP32-C6 has no PSRAM, so decoded JPEG rows go straight to the
+// display instead of into a full-image buffer. JPEGDEC is used because the
+// C6 ROM contains an older TJpgDec whose symbols shadow TJpg_Decoder's copy.
+Arduino_GFX* jpeg_target = nullptr;
+int16_t jpeg_origin_x = 0;
+int16_t jpeg_origin_y = 0;
+int16_t jpeg_clip_width = 0;
+int16_t jpeg_clip_height = 0;
+File jpeg_file;
 
-bool jpegOutput(int16_t x, int16_t y, uint16_t width, uint16_t height,
-                uint16_t* bitmap) {
-  if (jpeg_buffer == nullptr) {
-    return false;
+void* jpegOpen(const char* path, int32_t* size) {
+  jpeg_file = LittleFS.open(path, "r");
+  if (!jpeg_file) {
+    return nullptr;
   }
-  if (x >= jpeg_buffer_width || y >= jpeg_buffer_height) {
-    return true;
-  }
+  *size = static_cast<int32_t>(jpeg_file.size());
+  return &jpeg_file;
+}
 
-  const int16_t copy_width =
-      min<int16_t>(width, jpeg_buffer_width - x);
-  const int16_t copy_height =
-      min<int16_t>(height, jpeg_buffer_height - y);
-  for (int16_t row = 0; row < copy_height; ++row) {
-    memcpy(jpeg_buffer + static_cast<int32_t>(y + row) * jpeg_buffer_width + x,
-           bitmap + static_cast<int32_t>(row) * width,
-           static_cast<size_t>(copy_width) * sizeof(uint16_t));
+void jpegClose(void* handle) {
+  static_cast<File*>(handle)->close();
+}
+
+int32_t jpegRead(JPEGFILE* file, uint8_t* buffer, int32_t length) {
+  return static_cast<int32_t>(
+      static_cast<File*>(file->fHandle)->read(buffer, length));
+}
+
+int32_t jpegSeek(JPEGFILE* file, int32_t position) {
+  return static_cast<File*>(file->fHandle)->seek(position) ? position : -1;
+}
+
+int jpegDraw(JPEGDRAW* draw) {
+  if (jpeg_target == nullptr) {
+    return 0;
   }
-  return true;
+  const int16_t x = draw->x;
+  const int16_t y = draw->y;
+  if (x >= jpeg_clip_width || y >= jpeg_clip_height) {
+    return 1;
+  }
+  const int16_t width = draw->iWidth;
+  const int16_t copy_width = min<int16_t>(width, jpeg_clip_width - x);
+  const int16_t copy_height = min<int16_t>(draw->iHeight, jpeg_clip_height - y);
+  uint16_t* pixels = draw->pPixels;
+  if (copy_width != width) {
+    // Compact the cropped rows in place; each destination row starts at or
+    // before its source row, so memmove never overwrites unread pixels.
+    for (int16_t row = 1; row < copy_height; ++row) {
+      memmove(pixels + static_cast<int32_t>(row) * copy_width,
+              pixels + static_cast<int32_t>(row) * width,
+              static_cast<size_t>(copy_width) * sizeof(uint16_t));
+    }
+  }
+  jpeg_target->draw16bitRGBBitmap(jpeg_origin_x + x, jpeg_origin_y + y, pixels,
+                                  copy_width, copy_height);
+  return 1;
 }
 
 constexpr int16_t kTitleScrollGap = 24;
@@ -49,8 +82,6 @@ int16_t scalePlaceholder(int16_t value, int16_t art_size) {
 struct UiLayout {
   int16_t width;
   int16_t height;
-  bool landscape;
-  int16_t header_height;
   int16_t art_left;
   int16_t art_top;
   int16_t art_size;
@@ -62,48 +93,35 @@ struct UiLayout {
   uint8_t title_text_size;
   int16_t artist_top;
   uint8_t artist_text_size;
+  int16_t progress_left;
   int16_t progress_top;
+  int16_t progress_width;
+  int16_t controls_left;
   int16_t controls_top;
   int16_t control_width;
 };
 
+// The 2.16-inch panel is 480 x 480 with strongly rounded corners (about a
+// 60 px radius), so nothing important is drawn near the corners. Rotation
+// keeps the size the same, so one layout serves all four orientations.
 UiLayout makeLayout(const Arduino_GFX& gfx) {
   const int16_t width = gfx.width();
   const int16_t height = gfx.height();
-  const bool landscape = width > height;
-  if (landscape) {
-    // Spotify normally supplies a 640 px cover. TJpg_Decoder scales by powers
-    // of two, so a 320 px target preserves the 320 px decode instead of
-    // dropping to 160 px and leaving a large empty border.
-    constexpr int16_t art_size = 320;
-    constexpr int16_t metadata_left = 330;
-    return {width, height, true,
-            42,
-            0, 0, art_size,
-            8,
-            metadata_left, 102,
-            static_cast<int16_t>(width - metadata_left - 10), 24, 3,
-            151, 2,
-            static_cast<int16_t>(height - 82),
-            static_cast<int16_t>(height - 61),
-            static_cast<int16_t>(width / 3)};
-  }
-
-  constexpr uint8_t title_size = 4;
-  constexpr uint8_t artist_size = 3;
-  constexpr int16_t title_height = 8 * title_size;
-  constexpr int16_t artist_height = 8 * artist_size;
-  constexpr int16_t progress_top = 410;
-  constexpr int16_t art_size =
-      progress_top - 8 - title_height - 8 - artist_height - 8;
-  return {width, height, false,
-          42,
-          static_cast<int16_t>((width - art_size) / 2), 0, art_size,
-          art_size,
-          10, art_size + 8, static_cast<int16_t>(width - 20), title_height,
+  // Spotify supplies a 300 px cover, which JPEGDEC draws unscaled.
+  constexpr int16_t art_size = 300;
+  constexpr uint8_t title_size = 3;
+  constexpr uint8_t artist_size = 2;
+  constexpr int16_t title_top = 330;
+  constexpr int16_t controls_left = 40;
+  return {width, height,
+          static_cast<int16_t>((width - art_size) / 2), 18, art_size,
+          title_top,
+          40, title_top, static_cast<int16_t>(width - 80), 8 * title_size,
           title_size,
-          art_size + 8 + title_height + 8, artist_size,
-          progress_top, 431, static_cast<int16_t>(width / 3)};
+          title_top + 8 * title_size + 8, artist_size,
+          50, 386, static_cast<int16_t>(width - 100),
+          controls_left, 400,
+          static_cast<int16_t>((width - 2 * controls_left) / 3)};
 }
 
 // Some CO5300/Arduino_GFX combinations do not render generic fillTriangle()
@@ -116,7 +134,7 @@ void drawPointingTriangle(Arduino_GFX& gfx, int16_t base_x, int16_t tip_x,
   const int16_t right = max(base_x, tip_x);
   const int16_t width = right - left;
   const bool points_left = tip_x < base_x;
-  constexpr int16_t kColumnWidth = 3;
+  constexpr int16_t kColumnWidth = 2;
   constexpr int16_t kMinimumHeight = 4;
 
   for (int16_t x = left; x <= right; x += kColumnWidth) {
@@ -137,8 +155,6 @@ AppUi::AppUi(BoardDisplay& display) : display_(display) {}
 AppUi::~AppUi() { delete title_canvas_; }
 
 void AppUi::begin() {
-  TJpgDec.setCallback(jpegOutput);
-  TJpgDec.setSwapBytes(false);
   rebuildTitleCanvas();
   invalidateTrack();
   display_.gfx().fillScreen(RGB565_BLACK);
@@ -226,7 +242,7 @@ void AppUi::showAuthorization(const String& device_url) {
                    RGB565_LIGHTGREY);
   drawCenteredText("then authorize in the browser", layout.height * 54 / 100,
                    2, RGB565_LIGHTGREY);
-  drawCenteredText("Redirect: 127.0.0.1:4381", layout.height * 69 / 100, 1,
+  drawCenteredText("Redirect: 127.0.0.1:4381", layout.height * 69 / 100, 2,
                    RGB565_DARKGREY);
 }
 
@@ -242,16 +258,10 @@ void AppUi::showNoPlayback() {
   gfx.fillScreen(RGB565_BLACK);
   drawHeader("Spotify Remote", RGB565_SPOTIFY_GREEN);
   drawPlaceholderArt();
-  if (layout.landscape) {
-    drawCenteredText("Nothing is playing", 126, 2, RGB565_WHITE,
-                     layout.title_left, layout.title_width);
-    drawCenteredText("Start Spotify on any device", 165, 1,
-                     RGB565_LIGHTGREY, layout.title_left, layout.title_width);
-  } else {
-    drawCenteredText("Nothing is playing", 370, 2, RGB565_WHITE);
-    drawCenteredText("Start Spotify on any device", 397, 1,
-                     RGB565_LIGHTGREY);
-  }
+  drawCenteredText("Nothing is playing", layout.title_top, 2, RGB565_WHITE,
+                   layout.title_left, layout.title_width);
+  drawCenteredText("Start Spotify on any device", layout.artist_top, 2,
+                   RGB565_LIGHTGREY, layout.title_left, layout.title_width);
   drawControls(false);
 }
 
@@ -343,16 +353,15 @@ void AppUi::updateTitleMarquee() {
 void AppUi::showCommandFeedback(PlaybackCommand command) {
   Arduino_GFX& gfx = display_.gfx();
   const UiLayout layout = makeLayout(gfx);
-  int16_t x = 0;
+  int16_t x = layout.controls_left;
   switch (command) {
     case PlaybackCommand::kPrevious:
-      x = 0;
       break;
     case PlaybackCommand::kTogglePlayPause:
-      x = layout.control_width;
+      x += layout.control_width;
       break;
     case PlaybackCommand::kNext:
-      x = layout.control_width * 2;
+      x += layout.control_width * 2;
       break;
   }
   gfx.fillRect(x + 4, layout.controls_top + 4, layout.control_width - 8,
@@ -365,9 +374,10 @@ bool AppUi::commandAt(const TouchPoint& point, PlaybackCommand& command) const {
   if (point.y < layout.controls_top) {
     return false;
   }
-  if (point.x < layout.control_width) {
+  // Hit areas use the full width so the rounded corners stay usable.
+  if (point.x < layout.width / 3) {
     command = PlaybackCommand::kPrevious;
-  } else if (point.x < layout.control_width * 2) {
+  } else if (point.x < layout.width * 2 / 3) {
     command = PlaybackCommand::kTogglePlayPause;
   } else {
     command = PlaybackCommand::kNext;
@@ -397,12 +407,14 @@ void AppUi::rebuildTitleCanvas() {
 void AppUi::drawHeader(const String& text, uint16_t accent) {
   Arduino_GFX& gfx = display_.gfx();
   const UiLayout layout = makeLayout(gfx);
-  gfx.fillRect(0, 0, layout.width, layout.header_height, accent);
+  const int16_t estimated_width = text.length() * 12;
+  const int16_t pill_width = min<int16_t>(estimated_width + 40, layout.width - 160);
+  gfx.fillRoundRect((layout.width - pill_width) / 2, 24, pill_width, 40, 20,
+                    accent);
   gfx.setTextColor(RGB565_BLACK);
   gfx.setTextSize(2);
-  const int16_t estimated_width = text.length() * 12;
   const int16_t cursor_x = (layout.width - estimated_width) / 2;
-  gfx.setCursor(cursor_x > 8 ? cursor_x : 8, 13);
+  gfx.setCursor((cursor_x > 88 ? cursor_x : 88) & ~1, 36);
   gfx.print(text);
 }
 
@@ -411,8 +423,10 @@ void AppUi::drawControls(bool is_playing) {
   const UiLayout layout = makeLayout(gfx);
   gfx.fillRect(0, layout.controls_top, layout.width,
                layout.height - layout.controls_top, RGB565_BLACK);
+  const int16_t left = layout.controls_left;
   for (int i = 0; i < 3; ++i) {
-    gfx.drawRoundRect(i * layout.control_width + 4, layout.controls_top + 4,
+    gfx.drawRoundRect(left + i * layout.control_width + 4,
+                      layout.controls_top + 4,
                       layout.control_width - 8,
                       layout.height - layout.controls_top - 8, 12,
                       RGB565_DARKGREY);
@@ -428,7 +442,8 @@ void AppUi::drawControls(bool is_playing) {
       kSkipBarWidth + kSkipGap + kSkipTriangleWidth;
 
   // Previous: a centered bar followed by a left-pointing triangle.
-  const int16_t previous_left = layout.control_width / 2 - kSkipWidth / 2;
+  const int16_t previous_left =
+      left + layout.control_width / 2 - kSkipWidth / 2;
   const int16_t previous_tip = previous_left + kSkipBarWidth + kSkipGap;
   const int16_t previous_base = previous_tip + kSkipTriangleWidth;
   gfx.fillRect(previous_left, center_y - kSkipHeight / 2, kSkipBarWidth,
@@ -437,7 +452,8 @@ void AppUi::drawControls(bool is_playing) {
                        kSkipHeight, RGB565_WHITE);
 
   // Play / pause.
-  const int16_t center_x = layout.control_width + layout.control_width / 2;
+  const int16_t center_x =
+      left + layout.control_width + layout.control_width / 2;
   if (is_playing) {
     gfx.fillRect(center_x - 13, center_y - 20, 8, 40, RGB565_WHITE);
     gfx.fillRect(center_x + 5, center_y - 20, 8, 40, RGB565_WHITE);
@@ -447,7 +463,7 @@ void AppUi::drawControls(bool is_playing) {
   }
 
   // Next: a right-pointing triangle followed by a centered bar.
-  const int16_t next_left = layout.control_width * 2 +
+  const int16_t next_left = left + layout.control_width * 2 +
                             layout.control_width / 2 - kSkipWidth / 2;
   const int16_t next_tip = next_left + kSkipTriangleWidth;
   const int16_t next_bar = next_tip + kSkipGap;
@@ -535,8 +551,8 @@ void AppUi::drawTrackTitle(const String& title) {
 void AppUi::drawProgressBar(uint32_t progress_ms, uint32_t duration_ms) {
   Arduino_GFX& gfx = display_.gfx();
   const UiLayout layout = makeLayout(gfx);
-  constexpr int16_t x = 20;
-  const int16_t width = layout.width - 40;
+  const int16_t x = layout.progress_left;
+  const int16_t width = layout.progress_width;
   constexpr int16_t height = 8;
   gfx.fillRect(x, layout.progress_top, width, height, RGB565_DARKGREY);
   if (duration_ms > 0) {
@@ -579,13 +595,23 @@ void AppUi::drawCenteredText(const String& text, int16_t y, uint8_t size,
   if (box_width < 0) {
     box_width = gfx.width();
   }
+  // Odd text sizes put font cells off the panel's 2 x 2 grid. Use even sizes
+  // and step down when the text does not fit.
+  if (size % 2 != 0) {
+    size += 1;
+  }
+  while (size > 2 &&
+         static_cast<int32_t>(text.length()) * 6 * size > box_width - 8) {
+    size -= 2;
+  }
+  y &= ~1;
   const String rendered = ellipsize(text, size, box_width - 8);
   const int16_t character_width = 6 * size;
   const int16_t estimated_width = rendered.length() * character_width;
   gfx.setTextSize(size);
   gfx.setTextColor(color, RGB565_BLACK);
   const int16_t cursor_x = box_left + (box_width - estimated_width) / 2;
-  gfx.setCursor(cursor_x > box_left + 4 ? cursor_x : box_left + 4, y);
+  gfx.setCursor((cursor_x > box_left + 4 ? cursor_x : box_left + 4) & ~1, y);
   gfx.print(rendered);
 }
 
@@ -608,44 +634,39 @@ bool AppUi::drawJpeg(const char* path, int16_t target_x, int16_t target_y,
   if (!LittleFS.exists(path)) {
     return false;
   }
-  uint16_t width = 0;
-  uint16_t height = 0;
-  if (TJpgDec.getFsJpgSize(&width, &height, path, LittleFS) != JDR_OK ||
-      width == 0 || height == 0) {
+  // JPEGIMAGE holds about 17 KB of buffers; keep it off the loop stack.
+  static JPEGDEC* decoder = new (std::nothrow) JPEGDEC();
+  if (decoder == nullptr ||
+      !decoder->open(path, jpegOpen, jpegClose, jpegRead, jpegSeek, jpegDraw)) {
+    Serial.printf("Artwork: cannot open JPEG (error %d)\n",
+                  decoder != nullptr ? decoder->getLastError() : -1);
     return false;
   }
 
-  uint8_t scale = 1;
+  const int width = decoder->getWidth();
+  const int height = decoder->getHeight();
+  int scale = 1;
+  int options = 0;
   while (scale < 8 && (width / scale > target_size || height / scale > target_size)) {
     scale *= 2;
   }
-  TJpgDec.setJpgScale(scale);
+  if (scale == 2) options = JPEG_SCALE_HALF;
+  if (scale == 4) options = JPEG_SCALE_QUARTER;
+  if (scale == 8) options = JPEG_SCALE_EIGHTH;
   const int16_t scaled_width = width / scale;
   const int16_t scaled_height = height / scale;
-  const size_t pixel_count =
-      static_cast<size_t>(scaled_width) * scaled_height;
-  uint16_t* decoded = static_cast<uint16_t*>(heap_caps_malloc(
-      pixel_count * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (decoded == nullptr) {
-    Serial.println("Artwork decode buffer unavailable");
-    return false;
-  }
-  memset(decoded, 0, pixel_count * sizeof(uint16_t));
 
-  jpeg_buffer = decoded;
-  jpeg_buffer_width = scaled_width;
-  jpeg_buffer_height = scaled_height;
-
-  const JRESULT result = TJpgDec.drawFsJpg(0, 0, path, LittleFS);
-  jpeg_buffer = nullptr;
-  jpeg_buffer_width = 0;
-  jpeg_buffer_height = 0;
-  if (result == JDR_OK) {
-    display_.gfx().draw16bitRGBBitmap(
-        target_x + (target_size - scaled_width) / 2,
-        target_y + (target_size - scaled_height) / 2, decoded, scaled_width,
-        scaled_height);
-  }
-  heap_caps_free(decoded);
-  return result == JDR_OK;
+  decoder->setPixelType(RGB565_LITTLE_ENDIAN);
+  jpeg_target = &display_.gfx();
+  // Even origins keep every block on the panel's 2 x 2 address grid.
+  jpeg_origin_x = (target_x + (target_size - scaled_width) / 2) & ~1;
+  jpeg_origin_y = (target_y + (target_size - scaled_height) / 2) & ~1;
+  jpeg_clip_width = min<int16_t>(scaled_width, target_size) & ~1;
+  jpeg_clip_height = min<int16_t>(scaled_height, target_size) & ~1;
+  const int result = decoder->decode(0, 0, options);
+  decoder->close();
+  jpeg_target = nullptr;
+  Serial.printf("Artwork: %dx%d JPEG, scale 1/%d, %s\n", width, height, scale,
+                result == 1 ? "drawn" : "decode failed");
+  return result == 1;
 }

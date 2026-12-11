@@ -3,16 +3,18 @@
 #include <Arduino.h>
 #include <Arduino_GFX_Library.h>
 
+class PowerManager;
+
 class BoardDisplay {
  public:
-  static constexpr int16_t kWidth = 410;
-  static constexpr int16_t kHeight = 502;
+  static constexpr int16_t kWidth = 480;
+  static constexpr int16_t kHeight = 480;
 
   BoardDisplay() = default;
   BoardDisplay(const BoardDisplay&) = delete;
   BoardDisplay& operator=(const BoardDisplay&) = delete;
 
-  bool begin();
+  bool begin(PowerManager& power);
   Arduino_GFX& gfx();
   void setRotation(uint8_t rotation);
   uint8_t rotation() const { return rotation_; }
@@ -26,5 +28,5 @@ class BoardDisplay {
   Arduino_DataBus* bus_ = nullptr;
   Arduino_CO5300* panel_ = nullptr;
   Arduino_GFX* surface_ = nullptr;
-  uint8_t rotation_ = 0;
+  uint8_t rotation_ = 3;  // BoardPins::kDefaultRotation
 };

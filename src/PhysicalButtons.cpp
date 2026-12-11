@@ -2,8 +2,9 @@
 
 #include <Wire.h>
 
+#include "BoardPins.h"
+
 namespace {
-constexpr uint8_t kUpperButtonPin = 0;  // BOOT, active low.
 
 // The lower PWR key is connected to AXP2101 PWRON, not to an ESP32 GPIO.
 // AXP2101's PKEY short-press event is INTSTS2 bit 3 (register 0x49).
@@ -15,11 +16,15 @@ constexpr uint32_t kDebounceMs = 35;
 }  // namespace
 
 bool PhysicalButtons::begin() {
-  pinMode(kUpperButtonPin, INPUT_PULLUP);
-  const bool pressed = digitalRead(kUpperButtonPin) == LOW;
-  upper_stable_pressed_ = pressed;
-  upper_candidate_pressed_ = pressed;
-  upper_candidate_since_ms_ = millis();
+  keys_[0] = {BoardPins::kBootButton, PhysicalButton::kBoot, false, false, 0};
+  keys_[1] = {BoardPins::kUserButton, PhysicalButton::kUser, false, false, 0};
+  for (GpioKey& key : keys_) {
+    pinMode(key.pin, INPUT_PULLUP);
+    const bool pressed = digitalRead(key.pin) == LOW;
+    key.stable_pressed = pressed;
+    key.candidate_pressed = pressed;
+    key.candidate_since_ms = millis();
+  }
 
   // Probe the PMU on the same I2C bus used by the touch controller. The board
   // exposes the PWR key only through the AXP2101 PWRON input, so there is no
@@ -50,17 +55,9 @@ bool PhysicalButtons::poll(PhysicalButton& button) {
   button = PhysicalButton::kNone;
   const uint32_t now = millis();
 
-  const bool upper_pressed = digitalRead(kUpperButtonPin) == LOW;
-  if (upper_pressed != upper_candidate_pressed_) {
-    upper_candidate_pressed_ = upper_pressed;
-    upper_candidate_since_ms_ = now;
-  }
-  if (upper_candidate_pressed_ != upper_stable_pressed_ &&
-      static_cast<uint32_t>(now - upper_candidate_since_ms_) >=
-          kDebounceMs) {
-    upper_stable_pressed_ = upper_candidate_pressed_;
-    if (upper_stable_pressed_) {
-      button = PhysicalButton::kUpper;
+  for (GpioKey& key : keys_) {
+    if (pollGpio(key, now)) {
+      button = key.button;
       return true;
     }
   }
@@ -78,8 +75,22 @@ bool PhysicalButtons::poll(PhysicalButton& button) {
   // AXP2101 status bits are sticky until explicitly cleared. Clear only the
   // short power-key bit, leaving any other PMU status for its owner.
   writeRegister(kPmuInterruptStatus2, kPmuPkeyShortMask);
-  button = PhysicalButton::kLower;
+  button = PhysicalButton::kPower;
   return true;
+}
+
+bool PhysicalButtons::pollGpio(GpioKey& key, uint32_t now) {
+  const bool pressed = digitalRead(key.pin) == LOW;
+  if (pressed != key.candidate_pressed) {
+    key.candidate_pressed = pressed;
+    key.candidate_since_ms = now;
+  }
+  if (key.candidate_pressed != key.stable_pressed &&
+      static_cast<uint32_t>(now - key.candidate_since_ms) >= kDebounceMs) {
+    key.stable_pressed = key.candidate_pressed;
+    return key.stable_pressed;
+  }
+  return false;
 }
 
 bool PhysicalButtons::readRegister(uint8_t reg, uint8_t& value) {

@@ -4,14 +4,15 @@
 
 enum class PhysicalButton {
   kNone,
-  kUpper,
-  kLower,
+  kBoot,   // GPIO9
+  kUser,   // KEY, GPIO10
+  kPower,  // PWR, via AXP2101 PWRON
 };
 
 class PhysicalButtons {
  public:
-  // Initializes the BOOT GPIO and the AXP2101 power-key interrupt path.
-  // The BOOT GPIO remains usable even if the PMU is not present on I2C.
+  // Initializes the BOOT and KEY GPIOs and the AXP2101 power-key interrupt
+  // path. The GPIO keys remain usable even if the PMU is not present on I2C.
   bool begin();
 
   // Returns one button press event. Events are emitted once on press, after
@@ -21,11 +22,18 @@ class PhysicalButtons {
   bool pmuAvailable() const { return pmu_available_; }
 
  private:
+  struct GpioKey {
+    int8_t pin;
+    PhysicalButton button;
+    bool stable_pressed;
+    bool candidate_pressed;
+    uint32_t candidate_since_ms;
+  };
+
+  bool pollGpio(GpioKey& key, uint32_t now);
   bool readRegister(uint8_t reg, uint8_t& value);
   bool writeRegister(uint8_t reg, uint8_t value);
 
   bool pmu_available_ = false;
-  bool upper_stable_pressed_ = false;
-  bool upper_candidate_pressed_ = false;
-  uint32_t upper_candidate_since_ms_ = 0;
+  GpioKey keys_[2] = {};
 };

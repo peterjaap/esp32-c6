@@ -9,6 +9,68 @@
 
 Clawdmeter shows your Claude Code usage limits on an [ESP32 development board](#supported-boards) on your desk. Clawd lives on the device. He reacts to prompts, cheers you on, and alerts you when a session needs your attention.
 
+## This fork: a Spotify page on the ESP32-C6-Touch-AMOLED-2.16
+
+This repository is a personal fork of
+[HermannBjorgvin/Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter)
+v2.7.2. It adds a second page with Spotify's now playing to the
+[Waveshare ESP32-C6-Touch-AMOLED-2.16](https://docs.waveshare.com/ESP32-C6-Touch-AMOLED-2.16).
+Swipe left on the meters to open the Spotify page. Swipe right to go back.
+The Spotify page shows the album cover, title, artist and progress, with
+previous, play/pause and next buttons. An alert from the app always brings
+the meters back.
+
+The device keeps its BLE link to the Clawdmeter app, and the app sees it as
+a normal `waveshare_amoled_216_c6`. Spotify runs over Wi-Fi in a background
+task with a lower priority than the UI.
+
+### Build and flash
+
+1. Copy `firmware/src/spotify/spotify_secrets.example.h` to
+   `firmware/src/spotify/spotify_secrets.h`. Git ignores that file.
+2. Fill in your Wi-Fi name, Wi-Fi password and Spotify Client ID.
+3. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard),
+   add this redirect URI to your app: `http://127.0.0.1:4381/callback`.
+4. Build and flash the Spotify environment:
+
+   ```bash
+   pio run -d firmware -e waveshare_amoled_216_c6_spotify -t upload
+   ```
+
+### Connect Spotify
+
+The board and your computer must be on the same Wi-Fi network. Until Spotify
+is connected, the Spotify page shows the board's address.
+
+1. Run the loopback helper, with the address from the Spotify page:
+
+   ```bash
+   python3 tools/spotify_oauth_bridge.py --device-url http://<board address>
+   ```
+
+2. Open the board's address in a browser and click Authorize with Spotify.
+
+The board stores the refresh token in NVS. After that, the setup page and the
+helper are not necessary.
+
+### Trade-offs on the C6
+
+The ESP32-C6 has no PSRAM. To fit Wi-Fi, TLS and BLE in its 512 KB of RAM,
+this build makes these changes:
+
+- The pre-rendered alert chime is off. Alerts still show on screen.
+- LVGL uses the system heap and draws in 10-line strips.
+- The album cover is decoded at 100 × 100 and shown at 200 × 200.
+
+The build also contains hang diagnostics. A task watchdog restarts the board
+when the UI loop stops for 10 seconds. After the restart, the serial log tells
+where the loop and the Spotify task were.
+
+The Spotify code is in `firmware/src/spotify/`. It is based on
+[seichris/esp32-spotify-remote](https://github.com/seichris/esp32-spotify-remote)
+(MIT). The `spotify-standalone` branch holds a firmware with only the Spotify
+remote for the same board.
+
 ## Supported boards
 
 ### Flagship

@@ -2,31 +2,34 @@
 
 ![ESP32 Spotify Remote](assets/esp32-spotify.jpg)
 
-A standalone port of the ESP32 Spotify-remote idea to the
-[Waveshare ESP32-S3-Touch-AMOLED-2.06](https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-2.06).
-It targets the board's **410 × 502 CO5300 QSPI AMOLED** and **FT3168-compatible
-capacitive touch controller**.
+A standalone Spotify remote for the
+[Waveshare ESP32-C6-Touch-AMOLED-2.16](https://docs.waveshare.com/ESP32-C6-Touch-AMOLED-2.16).
+It targets the board's 480 × 480 CO5300 QSPI AMOLED, the CST9220 touch
+controller, the AXP2101 power chip and the three buttons.
 
-This snapshot was rebuilt as a real repository after an earlier response claimed
-that a fork and ZIP had been published when they had not. It is a clean-room
-implementation inspired by
-[ThingPulse/esp32-spotify-remote](https://github.com/ThingPulse/esp32-spotify-remote),
-not a hidden or inaccessible GitHub fork.
+This branch is a port of
+[seichris/esp32-spotify-remote](https://github.com/seichris/esp32-spotify-remote),
+which targets the ESP32-S3-Touch-AMOLED-2.06. The `main` branch of this
+repository holds a different firmware: Clawdmeter with a Spotify page that you
+reach with a swipe.
 
 ## Features
 
 - Automatic four-side rotation using the onboard QMI8658 accelerometer
-- Portrait and landscape layouts for the 410 × 502 AMOLED, with a full
-  320-pixel cover in landscape
+- A square layout for the 480 × 480 AMOLED with a 300-pixel album cover
 - Previous, play/pause, and next touch controls
+- Physical buttons, front view with USB down: left (BOOT) is previous,
+  middle (PWR) is play/pause, right (KEY) is next
 - Current title, artists, album artwork, playback state, and progress
 - Spotify Authorization Code **with PKCE**; no client secret in firmware
 - Refresh-token persistence in ESP32 NVS
 - Verified HTTPS using a maintained Mozilla root-certificate bundle
-- Album-art download and atomic replacement in LittleFS
+- Album-art download and atomic replacement in LittleFS, decoded with JPEGDEC
 - Local setup page at `http://spotify-remote.local`
 - A loopback OAuth helper compatible with Spotify's redirect-URI rules
 - PlatformIO CI and repository checks that reject insecure TLS shortcuts
+- A `hwtest` environment for board bring-up: test pattern, touch dots,
+  accelerometer and button log
 
 Spotify playback-control endpoints require an eligible Spotify account and an
 active Spotify player.
@@ -114,24 +117,42 @@ python3 tools/spotify_oauth_bridge.py --device-url http://192.168.1.123
 ```text
 include/Config.h             non-secret behavior and timing
 include/secrets.example.h    credential template
-src/BoardDisplay.*           CO5300/QSPI board adapter
+src/BoardPins.h              pin map of the C6 AMOLED-2.16
+src/PowerManager.*           AXP2101 rails and display reset
+src/BoardDisplay.*           CO5300/QSPI adapter, rotation, 2x2-aligned drawing
 src/OrientationSensor.*      QMI8658 four-side orientation sensing
-src/TouchController.*        FT3168-compatible I2C touch
+src/TouchController.*        CST9220 I2C touch
+src/PhysicalButtons.*        BOOT, KEY and PWR buttons
 src/SpotifyClient.*          PKCE, API, controls, artwork
 src/OAuthPortal.*            local setup web server
-src/AppUi.*                  410 × 502 UI
+src/AppUi.*                  480 × 480 UI
 src/main.cpp                 application lifecycle
+src/hwtest/HwTest.cpp        bring-up test (env hwtest)
 partitions/                  16 MB flash layout
 tools/spotify_oauth_bridge.py
 .github/workflows/           CI build
 ```
 
+## C6 notes
+
+- The ESP32-C6 has no PSRAM. The cover is decoded in strips and drawn directly
+  to the panel.
+- The C6 ROM contains its own copy of tjpgd. It replaces the copy inside
+  TJpg_Decoder and every image reads as 0 × 0, so this port uses JPEGDEC.
+- The CO5300 needs drawing windows on a 2 × 2 grid. Odd windows give striped
+  lines, so all drawing is widened to even coordinates.
+- HTTPS keep-alive is off. With keep-alive, a response without
+  Content-Length blocked the loop for minutes. A 120 s task watchdog restarts
+  the board if the loop stops.
+- The panel has no reset GPIO. The firmware resets it by switching the
+  AXP2101 ALDO3 rail off and on.
+
 ## Status and physical-board validation
 
-The repository is structured for the exact Waveshare board and uses its published
-pin map, panel constructor, dimensions, and offsets. A physical-device pass is
-still required before calling it production-tested. See
-[`docs/TESTING.md`](docs/TESTING.md) for the bring-up checklist.
+Tested on a real ESP32-C6-Touch-AMOLED-2.16: display in the upright
+orientation (USB down), touch, the three buttons, Wi-Fi, Spotify
+authorization, now playing, album art and playback control. The other three
+orientations are not tested.
 
 ## Attribution and license
 
